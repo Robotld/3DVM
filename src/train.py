@@ -17,28 +17,29 @@ def save_best_model_if_improved(model, metric_value, metric_name, train_dir, epo
 
 def save_metrics(metrics_dict, file_path):
     """
-    保存指标字典到CSV文件，只保存标量值
-
-    Args:
-        metrics_dict: 包含指标的字典
-        file_path: 保存CSV文件的路径
+    保存指标字典到CSV文件，确保大型数组不被截断
     """
+    import os
+    import pandas as pd
+
     # 创建目录（如果不存在）
     os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
-    # 筛选出标量值（非数组）
-    # scalar_metrics = {}
-    # for key, value in metrics_dict.items():
-    #     if not isinstance(value, (np.ndarray, list)) or np.isscalar(value):
-    #         scalar_metrics[key] = value
+    processed_dict = {}
+    for key, value in metrics_dict.items():
+        if isinstance(value, np.ndarray):
+            processed_dict[key] = value.tolist()  # 转为list
+        else:
+            processed_dict[key] = value
 
     # 创建DataFrame
-    df = pd.DataFrame([metrics_dict])
+    df = pd.DataFrame([processed_dict])
 
-    # 保存为CSV
-    df.to_csv(file_path, index=False, float_format='%.6f')
+    # 保存为CSV，设置大字段限制
+    df.to_csv(file_path, index=False)
+
+
     print(f"指标已保存至: {file_path}")
-
     return metrics_dict
 
 
@@ -156,10 +157,8 @@ def train(model, train_loader, val_loader, config, fold, device, args,
 
         # 计算每轮训练时间
         epoch_time = time.time() - start_time
-
         train_metrics = calculate_metrics(train_metrics, config.data['num_classes'])
         val_metrics = calculate_metrics(val_metrics, config.data['num_classes'])
-
         if val_metrics['f1'] > best_val_metrics_f1['f1']:
             best_val_metrics_f1 = val_metrics.copy()
             save_best_model_if_improved(model, val_metrics['f1'], "f1", train_dir, epoch, fold)
@@ -189,7 +188,6 @@ def train(model, train_loader, val_loader, config, fold, device, args,
 
         # 更新学习率调度器
         scheduler.step()
-
     if best_val_metrics_f1['f1'] > 0 and best_val_metrics_auc['auc'] > 0:
         # F1最佳模型的图表
         plot_confusion_matrix(

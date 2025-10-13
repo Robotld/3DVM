@@ -13,7 +13,7 @@ model:
   params:
     image_size: 96
     patch_size: 6
-    dim: 384
+    dim: 768
     depth: 6
     heads: 6
     mlp_dim: 256
@@ -36,6 +36,9 @@ training:
   augment: true
   pretrained_path: 'E:\workplace\3D\src\train_output\train_20250416_110325\best_auc_model_1.pth'
   frozen: false
+  frozen1: false
+  frozen2: false
+
 losses:
   CrossEntropyLoss:
     enabled: false

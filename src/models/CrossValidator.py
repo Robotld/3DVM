@@ -1,4 +1,4 @@
-from collections import Counter
+from collections import Counter, defaultdict
 import numpy as np
 from monai.data import DataLoader
 from sklearn.model_selection import StratifiedKFold
@@ -18,6 +18,9 @@ class TransformDataset(Dataset):
         if hasattr(dataset, '_data_counter'):
             self._data_counter = dataset._data_counter
 
+        # 复制原数据集的patient_info
+        self.has_patient_info = hasattr(dataset.dataset, 'patient_info')
+
     def __len__(self):
         return len(self.dataset)
 
@@ -29,6 +32,15 @@ class TransformDataset(Dataset):
         # 应用MONAI转换
         transformed = self.transform({"image": img_path, "label": label})
         return transformed["image"], transformed["label"]
+
+    def get_patient_info(self, idx):
+        """获取指定索引的患者信息"""
+        if self.has_patient_info and hasattr(self.dataset, 'dataset') and hasattr(self.dataset.dataset,
+                                                                                  'get_patient_info'):
+            # 获取原始索引
+            original_idx = self.dataset.indices[idx]
+            return self.dataset.dataset.get_patient_info(original_idx)
+        return None
 
 
 def _print_fold_stats(fold, train_labels, val_labels):
@@ -47,6 +59,210 @@ def _print_fold_stats(fold, train_labels, val_labels):
         percentage = count / len(val_labels) * 100
         print(f"  类别 {label}: {count} 个样本 ({percentage:.2f}%)")
     print("-----------------------------------\n")
+
+
+def _print_patient_info_stats(train_ds, val_ds, train_idx, val_idx):
+    """打印患者信息统计"""
+    # 收集训练集信息
+    train_gender = defaultdict(int)
+    train_age_groups = defaultdict(int)
+    train_nodule_location = defaultdict(int)
+    train_nodule_size = defaultdict(int)
+    train_smoking = defaultdict(int)
+    train_nodule_type = defaultdict(int)
+    # 收集验证集信息
+    val_gender = defaultdict(int)
+    val_age_groups = defaultdict(int)
+    val_nodule_location = defaultdict(int)
+    val_nodule_size = defaultdict(int)
+    val_smoking = defaultdict(int)
+    val_nodule_type = defaultdict(int)
+
+    # 处理训练集
+    for i, idx in enumerate(train_idx):
+        info = train_ds.get_patient_info(i)
+        if info:
+            train_gender[info['性别']] += 1
+
+            # 处理年龄信息，转换为年龄段
+            age = info['年龄']
+            age_value = int(str(age).replace('岁', ''))
+            if age_value < 30:
+                age_group = '<30岁'
+            elif age_value < 40:
+                age_group = '30-39岁'
+            elif age_value < 50:
+                age_group = '40-49岁'
+            elif age_value < 60:
+                age_group = '50-59岁'
+            elif age_value < 70:
+                age_group = '60-69岁'
+            else:
+                age_group = '≥70岁'
+            train_age_groups[age_group] += 1
+
+            train_nodule_location[int(info['结节位置'])] += 1
+            # 使用字典记录分组统计
+            smoke = info['吸烟史']
+            if smoke != "未知":
+                train_smoking[str(int(info['吸烟史']))] += 1
+            else:
+                train_smoking["未知"] += 1
+
+            nodule_size = str(info['结节大小'])
+            max_diameter = 0
+            if '*' in nodule_size:
+                # 处理像 "20*16*21" 或 "10*12" 这样的格式
+                diameters = [float(x) for x in nodule_size.split('*')]
+                max_diameter = max(diameters)
+            else:
+                # 处理单一数值如 "20"
+                if nodule_size:
+                    try:
+                        max_diameter = float(nodule_size)
+                    except:
+                        # print("未知格式:", info)
+                        max_diameter = 8
+
+            # 按最大径分组
+            if max_diameter < 5:
+                size_group = '<5mm'
+            elif max_diameter < 10:
+                size_group = '5-9mm'
+            elif max_diameter < 20:
+                size_group = '10-19mm'
+            elif max_diameter < 30:
+                size_group = '20-29mm'
+            else:
+                size_group = '≥30mm'
+            train_nodule_size[size_group] += 1
+
+            train_nodule_type[info['类别']] += 1
+    # 处理验证集
+    for i, idx in enumerate(val_idx):
+        info = val_ds.get_patient_info(i)
+        if info:
+            val_gender[info['性别']] += 1
+
+            # 处理年龄信息
+            age = info['年龄']
+            age_value = int(str(age).replace('岁', ''))
+            if age_value < 30:
+                age_group = '<30岁'
+            elif age_value < 40:
+                age_group = '30-39岁'
+            elif age_value < 50:
+                age_group = '40-49岁'
+            elif age_value < 60:
+                age_group = '50-59岁'
+            elif age_value < 70:
+                age_group = '60-69岁'
+            else:
+                age_group = '≥70岁'
+            val_age_groups[age_group] += 1
+            val_nodule_location[int(info['结节位置'])] += 1
+
+            nodule_size = str(info['结节大小'])
+            max_diameter = 0
+            if '*' in nodule_size:
+                # 处理像 "20*16*21" 或 "10*12" 这样的格式
+                diameters = [float(x) for x in nodule_size.split('*')]
+                max_diameter = max(diameters)
+            else:
+                # 处理单一数值如 "20"
+                if nodule_size:
+                    try:
+                        max_diameter = float(nodule_size)
+                    except:
+                        # print("未知格式:", nodule_size)
+                        max_diameter = 8
+
+            # 按最大径分组
+            if max_diameter < 5:
+                size_group = '<5mm'
+            elif max_diameter < 10:
+                size_group = '5-9mm'
+            elif max_diameter < 20:
+                size_group = '10-19mm'
+            elif max_diameter < 30:
+                size_group = '20-29mm'
+            else:
+                size_group = '≥30mm'
+
+            # 使用字典记录分组统计
+            val_nodule_size[size_group] += 1
+            smoke = info['吸烟史']
+            if smoke != "未知":
+                val_smoking[str(int(info['吸烟史']))] += 1
+            else:
+                val_smoking["未知"] += 1
+
+            val_nodule_type[info['类别']] += 1
+    # 打印统计信息
+    print("\n------- 患者信息统计 -------")
+
+    print("\n类别分布:")
+    print("  训练集:")
+    for nodule_type, count in sorted(train_nodule_type.items()):
+        percentage = count / sum(train_nodule_type.values()) * 100
+        print(f"    {nodule_type}: {count} ({percentage:.2f}%)")
+    print("  验证集:")
+    for nodule_type, count in sorted(val_nodule_type.items()):
+        percentage = count / sum(val_nodule_type.values()) * 100
+        print(f"    {nodule_type}: {count} ({percentage:.2f}%)")
+
+    print("\n性别分布:")
+    print("  训练集:")
+    for gender, count in sorted(train_gender.items()):
+        percentage = count / sum(train_gender.values()) * 100
+        print(f"    {gender}: {count} ({percentage:.2f}%)")
+    print("  验证集:")
+    for gender, count in sorted(val_gender.items()):
+        percentage = count / sum(val_gender.values()) * 100
+        print(f"    {gender}: {count} ({percentage:.2f}%)")
+
+    print("\n年龄分布:")
+    print("  训练集:")
+    for age_group, count in sorted(train_age_groups.items()):
+        percentage = count / sum(train_age_groups.values()) * 100
+        print(f"    {age_group}: {count} ({percentage:.2f}%)")
+    print("  验证集:")
+    for age_group, count in sorted(val_age_groups.items()):
+        percentage = count / sum(val_age_groups.values()) * 100
+        print(f"    {age_group}: {count} ({percentage:.2f}%)")
+
+    print("\n结节位置分布:")
+    print("  训练集:")
+    for location, count in sorted(train_nodule_location.items()):
+        percentage = count / sum(train_nodule_location.values()) * 100
+        print(f"    {location}: {count} ({percentage:.2f}%)")
+    print("  验证集:")
+    for location, count in sorted(val_nodule_location.items()):
+        percentage = count / sum(val_nodule_location.values()) * 100
+        print(f"    {location}: {count} ({percentage:.2f}%)")
+
+    print("\n结节大小分布:")
+    print("  训练集:")
+    for size, count in sorted(train_nodule_size.items()):
+        percentage = count / sum(train_nodule_size.values()) * 100
+        print(f"    {size}: {count} ({percentage:.2f}%)")
+    print("  验证集:")
+    for size, count in sorted(val_nodule_size.items()):
+        percentage = count / sum(val_nodule_size.values()) * 100
+        print(f"    {size}: {count} ({percentage:.2f}%)")
+
+    print("\n吸烟史分布:")
+    print("  训练集:")
+    for smoking, count in sorted(train_smoking.items()):
+        percentage = count / sum(train_smoking.values()) * 100
+        print(f"    {smoking}: {count} ({percentage:.2f}%)")
+    print("  验证集:")
+    for smoking, count in sorted(val_smoking.items()):
+        percentage = count / sum(val_smoking.values()) * 100
+        print(f"    {smoking}: {count} ({percentage:.2f}%)")
+
+
+    print("----------------------------\n")
 
 
 def _print_sampler_stats(sampler):
@@ -83,14 +299,13 @@ class CrossValidator:
 
         # 初始化分层K折
         self.skf = StratifiedKFold(
-            n_splits = self.cfg_cv["n_splits"],
-            shuffle = self.cfg_cv["shuffle"],
-            random_state = self.cfg_train["random_seed"]
+            n_splits=self.cfg_cv["n_splits"],
+            shuffle=self.cfg_cv["shuffle"],
+            random_state=self.cfg_train["random_seed"]
         )
 
         # 预计算所有分割，避免重复计算
         self.splits = list(self.skf.split(np.zeros(len(self.all_labels)), self.all_labels))
-
 
     def get_folds(self, train_transforms=None, val_transforms=None):
         """
@@ -111,12 +326,16 @@ class CrossValidator:
             # 打印当前折的类别分布
             _print_fold_stats(fold, train_labels, val_labels)
 
+            # 打印患者信息统计
+            if hasattr(self.dataset, 'patient_info'):
+                _print_patient_info_stats(train_ds, val_ds, train_idx, val_idx)
+
             # 创建平衡采样器，传递预计算的标签
             sampler = BalancedBatchSampler(
                 train_ds,
                 self.cfg_train["batch_size"],
-                labels = train_labels,
-                indices = train_idx
+                labels=train_labels,
+                indices=train_idx
             )
 
             # 打印批次采样配置
@@ -125,22 +344,21 @@ class CrossValidator:
             # 创建数据加载器
             train_loader = DataLoader(
                 train_ds,
-                batch_sampler = sampler,
-                num_workers = self.cfg_train["num_workers"],
-                pin_memory = True,
-                persistent_workers = bool(self.cfg_train["num_workers"] > 0)
+                batch_sampler=sampler,
+                num_workers=self.cfg_train["num_workers"],
+                pin_memory=True,
+                persistent_workers=bool(self.cfg_train["num_workers"] > 0)
             )
 
             val_loader = DataLoader(
                 val_ds,
-                batch_size = self.cfg_train["batch_size"],
-                num_workers = self.cfg_train["num_workers"],
-                pin_memory = True,
-                persistent_workers = bool(self.cfg_train["num_workers"] > 0)
+                batch_size=self.cfg_train["batch_size"],
+                num_workers=self.cfg_train["num_workers"],
+                pin_memory=True,
+                persistent_workers=bool(self.cfg_train["num_workers"] > 0)
             )
 
             # 获取训练集标签分布
             train_counter = Counter(train_labels)
 
             yield fold, train_loader, val_loader, train_counter
-

@@ -57,7 +57,6 @@ def main():
 
     # 创建数据集
     dataset = NoduleDataset(args.data_dir, num_classes=args.num_classes, transform=None)
-
     # 初始化交叉验证器，传入缓存目录
     cv = CrossValidator(dataset, config)
     device = config.training['device']
@@ -84,6 +83,8 @@ def main():
     best_auc_model, best_f1_model = None, None
     # 进行交叉验证
     for fold, train_loader, val_loader, train_counter in cv.get_folds(train_transforms, val_transforms):
+        # if fold != 6:
+        #     continue
         # 记录每个fold的数据计数器，用于计算类别权重
         train_loader.dataset._data_counter = train_counter
 

@@ -7,7 +7,7 @@ def parse_args(config):
                         help = 'Path to config file')
     parser.add_argument('--epochs', type = int, default = config.training["num_epochs"],
                         help = 'training epochs')
-    parser.add_argument('--data_dir', type = str, nargs = '+', default = config.data["root_dirs"],
+    parser.add_argument('--data_dir', type = str, nargs = '+', default = config.data["csv_path"],
                         help = 'Override data directory in config')
     parser.add_argument('--output_dir', type = str, nargs = '+', default = config.data["output_dir"],
                         help = 'train output dir')
@@ -28,11 +28,11 @@ def parse_args(config):
                         help = 'Type of learning rate warmup')
     parser.add_argument('--max_grad_norm', type = float, default = config.training["max_grad_norm"],
                         help = 'Maximum gradient norm for clipping')
-    parser.add_argument('--crop_size', type = int, default = config.training["crop_size"],
+    parser.add_argument('--crop_size', type = int, nargs = '+', default = config.training["crop_size"],
                         help = 'Apply center cropping with size format "DxHxW", e.g. "64x64x64"')
     parser.add_argument('--augment', action = 'store_true', default = config.training["augment"],
                         help = 'Apply medical image augmentation')
-    parser.add_argument('--image_size', type = int, default = config.model['params']["image_size"],
+    parser.add_argument('--image_size', type = int, nargs = '+', default = config.model['params']["image_size"],
                         help = '3D input image size')
     parser.add_argument('--num_classes', type = int, default = config.data['num_classes'],
                         help = 'num_classes')
@@ -54,8 +54,10 @@ def parse_args(config):
                         help='Class prototype Token num')
     parser.add_argument('--mlp_num', type=int, default=config.model['params']["mlp_num"],
                         help='MLP 层数')
-    parser.add_argument('--frozen', type=bool, default=config.training['frozen'],
-                        help='是否冻结backbone')
+    parser.add_argument('--frozen1', type=bool, default=config.training['frozen1'],
+                        help='是否冻结image_backbone')
+    parser.add_argument('--frozen2', type=bool, default=config.training['frozen2'],
+                        help='是否冻结text_backbone')
 
     # 添加损失函数选项
     parser.add_argument("--loss1", type = bool, default = config.losses['CrossEntropyLoss']['enabled'],

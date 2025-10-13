@@ -1,5 +1,5 @@
 """
-多模态肺癌复发预测与亚型分类多任务训练脚本（支持聚类交叉验证）
+多模态肺癌复发预测与亚型分类多任务训练脚本
 整合CT图像、病理报告和人口学特征进行端到端训练
 """
 import os
@@ -20,102 +20,6 @@ from models import MultimodalMultitaskModel
 from utils import update_config_from_args, parse_args, ConfigManager, set_seed
 from train_multimodal import train
 
-
-def extract_features(dataset, model, device, batch_size=2):
-    """
-    从数据集中提取特征
-
-    参数:
-        dataset: 包含图像、文本和人口统计数据的数据集
-        model: 用于特征提取的多模态模型
-        device: 计算设备
-        batch_size: 批次大小
-
-    返回:
-        features: 特征矩阵 [n_samples, n_features]
-        valid_indices: 成功提取特征的样本索引
-    """
-    print("\n开始提取多模态特征用于聚类...")
-
-    def custom_collate_fn(batch):
-        """自定义批处理函数，保持关键词原有结构"""
-        # 提取关键词列表
-        keywords = [item.pop('keywords') for item in batch]
-
-        # 批处理其他字段
-        from torch.utils.data.dataloader import default_collate
-        batched_data = default_collate(batch)
-
-        # 不经过转换，直接放回批次数据
-        batched_data['keywords'] = keywords
-
-        return batched_data
-
-    # 使用DataLoader以批次处理
-    loader = DataLoader(
-        dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=0,  # 避免多进程问题
-        pin_memory=True,
-        collate_fn = custom_collate_fn
-    )
-
-    features_list = []
-    valid_indices = []
-
-    model.eval()
-    with torch.no_grad():
-        for batch_idx, batch_data in enumerate(loader):
-            if batch_idx % 10 == 0:
-                print(f"特征提取进度: {batch_idx + 1}/{len(loader)}")
-
-            try:
-                # 跳过无效批次
-                if batch_data is None or any(item is None for item in batch_data):
-                    print(f"批次 {batch_idx} 包含无效样本，跳过")
-                    continue
-
-                # 将数据移到设备
-                images = batch_data["image"].to(device)
-                text_inputs = {k: v.to(device) for k, v in batch_data["text"].items()}
-                demographics = batch_data["demographic"].to(device)
-                report_text = batch_data["report_text"]
-                keywords = batch_data["keywords"]  # 获取关键词列表
-
-                # 提取特征（使用forward方法的返回值中的all_futures）
-                recurrence_logits, subtype_logits, similarity_loss, all_features = model(
-                    image=images,
-                    text_inputs=text_inputs,
-                    demographic=demographics,
-                    report_text=report_text,
-                    keywords=keywords
-                )
-
-                # 保存特征
-                features_list.append(all_features.cpu().numpy())
-
-                # 记录当前批次中的样本索引
-                batch_indices = range(
-                    batch_idx * batch_size,
-                    min(batch_idx * batch_size + len(images), len(dataset))
-                )
-                valid_indices.extend(batch_indices)
-
-            except Exception as e:
-                print(f"处理批次 {batch_idx} 时出错: {str(e)}")
-                import traceback
-                traceback.print_exc()
-                continue
-
-    if not features_list:
-        raise ValueError("没有成功提取任何特征，请检查数据预处理流程")
-
-    # 合并所有特征
-    all_features = np.vstack(features_list)
-    print(f"成功提取 {len(valid_indices)} 个样本的特征，特征维度: {all_features.shape}")
-
-    return all_features, valid_indices
 
 
 def main():
@@ -160,8 +64,7 @@ def main():
     # 创建数据集
     print("加载多模态数据集...")
     dataset = MultimodalRecurrenceDataset(
-        csv_path=config.data['csv_path'],
-        root_dirs=config.data['root_dirs'],
+        csv_files=config.data['csv_path'],
         transform=None,
         text_tokenizer=tokenizer,
         max_length=config.data.get('max_text_length', 512)
@@ -174,94 +77,13 @@ def main():
     cv = MulCrossValidator(dataset, config)
     device = config.training['device']
 
-    #如果使用聚类交叉验证，先提取特征并进行聚类
-    if config.cross_validation.get('use_clustering', False):
-        print("使用聚类交叉验证，进行特征提取...")
-
-        # 创建临时模型用于特征提取
-        vit3d_config = {
-            "num_classes": config.data["num_classes"],
-            "image_size": config.model["params"]["image_size"],
-            "crop_size": config.training["crop_size"],
-            "patch_size": config.model["params"]["patch_size"],
-            "dim": config.model["params"]["dim"],
-            "depth": config.model["params"]["depth"],
-            "heads": config.model["params"]["heads"],
-            "mlp_dim": config.model["params"]["mlp_dim"],
-            "pool": config.model["params"]["pool"],
-            'cpt_num': config.model["params"]["cpt_num"],
-            'mlp_num': config.model["params"]["mlp_num"],
-        }
-
-        # 1. 初始化图像编码器（ViT3D）
-        vit3d_model = ViT3D(**vit3d_config)
-
-        # 加载ViT3D预训练权重
-        if config.training['pretrained_path']:
-            print(f"加载ViT3D预训练权重: {config.training['pretrained_path']}...")
-            try:
-                if os.path.isdir(config.training['pretrained_path']):
-                    vit3d_model.load_pretrained_dino(config.training['pretrained_path'])
-                else:
-                    vit3d_model.load_state_dict(torch.load(config.training['pretrained_path'], map_location=device), strict=False)
-                print(f"成功加载ViT3D权重")
-            except Exception as e:
-                print(f"加载ViT3D预训练权重出错: {str(e)}")
-
-        # 2. 构建多模态模型（用于特征提取）
-        feature_extractor = MultimodalMultitaskModel(
-            vit_3d_model=vit3d_model,
-            image_dim=config.model["params"]["dim"],
-            bert_model_name=config.model['bert_model_name'],
-            text_feature_dim=config.model['text_feature_dim'],
-            demographic_dim=4,  # 年龄和性别
-            fusion_dim=config.model['fusion_dim'],
-            num_classes_recurrence=config.data['num_classes'],
-            num_classes_subtype=config.data['num_classes_subtype'],
-            dropout=config.model['dropout'],
-            prompt_num=config.model['prompt_num'],
-            fusion_method=config.model['fusion_method']
-        )
-
-        feature_extractor.to(device)
-        dataset1 = MultimodalRecurrenceDataset(
-            csv_path=config.data['csv_path'],
-            root_dirs=config.data['root_dirs'],
-            transform=val_transforms,
-            text_tokenizer=tokenizer,
-            max_length=config.data.get('max_text_length', 512),
-        )
-
-        # 提取特征
-        features, valid_indices = extract_features(
-            dataset=dataset1,
-            model=feature_extractor,
-            device=device,
-            batch_size=config.cross_validation.get('feature_extraction_batch_size', 32)
-        )
-
-        # np.save(os.path.join(train_dir, "all_features.npy"),features)
-        # # 2. 保存对应的样本信息（如ct_number）
-        # sample_ids = [dataset.samples[i]['ct_number'] for i in valid_indices]
-        # np.save(os.path.join(train_dir, "valid_ct_numbers.npy"), sample_ids)
-        #
-        # # 3. 可选：保存标签
-        # labels = [dataset.samples[i]['recurrence_label'] for i in valid_indices]
-        # np.save(os.path.join(train_dir, "recurrence_labels.npy"), labels)
-        # 设置聚类分折
-        cv.setup_clustering_splits(features, valid_indices)
-
-        # 释放特征提取器内存
-        del feature_extractor, vit3d_model
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
 
     # 存储每折的最佳F1, AUC分数
     fold_scores = []
 
     # 预加载ViT3D模型配置
     vit3d_config = {
-        "num_classes": config.data["num_classes"],
+        "num_classes": 2,
         "image_size": config.model["params"]["image_size"],
         "crop_size": config.training["crop_size"],
         "patch_size": config.model["params"]["patch_size"],
@@ -278,8 +100,8 @@ def main():
 
     # 进行交叉验证
     for fold, train_loader, val_loader, train_counter in cv.get_folds(train_transforms, val_transforms):
-        # # 记录每个fold的数据计数器，用于计算类别权重
-        # if fold < 1 or fold > 4:
+        # # # 记录每个fold的数据计数器，用于计算类别权重
+        # if fold != 9:
         #     continue
         train_loader.dataset._data_counter = train_counter
 
@@ -312,12 +134,12 @@ def main():
             image_dim=config.model["params"]["dim"],
             bert_model_name=config.model['bert_model_name'],
             text_feature_dim=config.model['text_feature_dim'],
-            demographic_dim=4,  # 年龄和性别 结节大小 是否多发
+            demographic_dim=config.model['demographic_dim'],  # 年龄和性别 吸烟史
             fusion_dim=config.model['fusion_dim'],
             num_classes_recurrence=config.data['num_classes'],
-            num_classes_subtype=config.data['num_classes_subtype'],
+            fusion_transformer_heads=config.model['fusion_transformer_heads'],
+            fusion_transformer_layers=config.model['fusion_transformer_layers'],
             dropout=config.model['dropout'],
-            fusion_method=config.model['fusion_method']
         )
 
         model.to(device)
